@@ -18,6 +18,8 @@ import re
 import uuid
 from typing import Optional
 
+from bson import ObjectId
+
 from mcp.server.fastmcp import FastMCP
 
 from db import (
@@ -389,6 +391,41 @@ def record_transaction(
     quantityOnHand must not go below 0.
     """
     return _apply_transaction(item_id, change_type, quantity_delta, note)
+
+
+@mcp.tool()
+def void_transaction(transaction_id: str, reason: str) -> dict:
+    """Undo a mistaken or duplicate ledger entry (e.g. a sale that was
+    recorded twice). Reverses its effect on quantityOnHand and flags the
+    transaction voided=True with the reason, rather than deleting it, so the
+    ledger stays an audit trail. Voided rows are excluded from
+    get_sales_summary. transaction_id is the transaction's _id as returned by
+    sell/get_transactions. The reversed quantity must not go below 0, and a
+    transaction can only be voided once."""
+    txn = transactions_collection().find_one({"_id": ObjectId(transaction_id)})
+    if not txn:
+        raise ValueError(f"no transaction with id '{transaction_id}'")
+    if txn.get("voided"):
+        raise ValueError(f"transaction '{transaction_id}' is already voided")
+    item = inventory_collection().find_one({"id": txn["item_id"]})
+    if not item:
+        raise ValueError(f"no inventory item with id '{txn['item_id']}'")
+    quantity_after = item["quantityOnHand"] - txn["quantity_delta"]
+    if quantity_after < 0:
+        raise ValueError(
+            f"voiding would take '{txn['item_id']}' below 0 "
+            f"(currently {item['quantityOnHand']}, entry changed it by {txn['quantity_delta']})"
+        )
+    inventory_collection().update_one(
+        {"id": txn["item_id"]}, {"$set": {"quantityOnHand": quantity_after}}
+    )
+    transactions_collection().update_one(
+        {"_id": txn["_id"]},
+        {"$set": {"voided": True, "void_reason": reason, "voided_at": now_iso()}},
+    )
+    voided = transactions_collection().find_one({"_id": txn["_id"]})
+    voided["_id"] = str(voided["_id"])
+    return {"transaction": voided, "item_id": txn["item_id"], "quantity_after": quantity_after}
 
 
 _POT_SIZE_RE = re.compile(r"(\d+)")
@@ -819,7 +856,7 @@ def get_sales_summary(
     without it count as 0)
     sorted by quantity descending.
     """
-    txn_query: dict = {"change_type": change_type}
+    txn_query: dict = {"change_type": change_type, "voided": {"$ne": True}}
     if item_id:
         txn_query["item_id"] = item_id
     if since or until:

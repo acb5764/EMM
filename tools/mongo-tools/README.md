@@ -60,6 +60,9 @@ exposed to the site or ever committed to the repo.
   transaction in one step. The everyday tool for a farm-stand sale. Notates
   the sale with `expected_amount` (defaults to current price x quantity; pass
   a total only to override, e.g. a discount).
+- `void_transaction` — undo a mistaken/duplicate ledger entry: reverses its
+  effect on `quantityOnHand` and flags it `voided` (kept for audit, excluded
+  from `get_sales_summary`).
 - `restock` — record a restock: increments `quantityOnHand` and logs a
   `restock` transaction (pass `initial=True` for an item's first stock-in,
   logged as `initial` instead).
