@@ -289,7 +289,11 @@ def update_inventory_item(
 
 
 def _apply_transaction(
-    item_id: str, change_type: str, quantity_delta: int, note: Optional[str]
+    item_id: str,
+    change_type: str,
+    quantity_delta: int,
+    note: Optional[str],
+    expected_amount: Optional[float] = None,
 ) -> dict:
     if change_type not in VALID_CHANGE_TYPES:
         raise ValueError(
@@ -318,6 +322,13 @@ def _apply_transaction(
         "note": note,
         "date": now_iso(),
     }
+    if change_type == "sale":
+        # Expected revenue for this sale: an explicit override, else the
+        # item's current list price x units. Snapshotted here so later price
+        # changes don't rewrite history. None if the item has no price.
+        if expected_amount is None and item.get("price") is not None:
+            expected_amount = round(item["price"] * abs(quantity_delta), 2)
+        txn["expected_amount"] = expected_amount
     result = transactions_collection().insert_one(txn)
     txn["_id"] = str(result.inserted_id)
 
@@ -325,12 +336,25 @@ def _apply_transaction(
 
 
 @mcp.tool()
-def sell(item_id: str, quantity: int, note: Optional[str] = None) -> dict:
+def sell(
+    item_id: str,
+    quantity: int,
+    note: Optional[str] = None,
+    expected_amount: Optional[float] = None,
+) -> dict:
     """Record a sale: decrements quantityOnHand and logs a "sale" transaction
-    in one step. quantity is the positive number of units sold."""
+    in one step. quantity is the positive number of units sold.
+
+    The transaction is notated with expected_amount, the total dollars this
+    sale is expected to bring in. Omit it to use the item's current price x
+    quantity (the normal case); pass it only when the sale price differs
+    from list (a discount, a bundle price). Pass the TOTAL for the whole
+    sale, not a per-unit price."""
     if quantity <= 0:
         raise ValueError("quantity must be positive (units sold)")
-    return _apply_transaction(item_id, "sale", -quantity, note)
+    if expected_amount is not None and expected_amount < 0:
+        raise ValueError("expected_amount must be non-negative")
+    return _apply_transaction(item_id, "sale", -quantity, note, expected_amount)
 
 
 @mcp.tool()
@@ -789,7 +813,10 @@ def get_sales_summary(
     limit: if set, only return the top N items by quantity.
 
     Returns {"since", "until", "change_type", "total_quantity",
-    "by_item": [{"item_id", "name", "variety", "category", "quantity"}, ...]}
+    "total_expected_amount", "by_item": [{"item_id", "name", "variety",
+    "category", "quantity", "expected_amount"}, ...]} (expected_amount is
+    summed from sale transactions that were notated with one; older sales
+    without it count as 0)
     sorted by quantity descending.
     """
     txn_query: dict = {"change_type": change_type}
@@ -821,9 +848,12 @@ def get_sales_summary(
         txn_query["item_id"] = {"$in": sorted(allowed_ids)}
 
     totals: dict = {}
+    expected: dict = {}
     for txn in transactions_collection().find(txn_query):
         totals[txn["item_id"]] = totals.get(
             txn["item_id"], 0) + abs(txn["quantity_delta"])
+        expected[txn["item_id"]] = expected.get(
+            txn["item_id"], 0) + (txn.get("expected_amount") or 0)
 
     by_item = []
     for iid, qty in totals.items():
@@ -834,6 +864,7 @@ def get_sales_summary(
             "variety": item.get("variety"),
             "category": item.get("category"),
             "quantity": qty,
+            "expected_amount": round(expected.get(iid, 0), 2),
         })
     by_item.sort(key=lambda x: x["quantity"], reverse=True)
     if limit:
@@ -844,6 +875,7 @@ def get_sales_summary(
         "until": until,
         "change_type": change_type,
         "total_quantity": sum(totals.values()),
+        "total_expected_amount": round(sum(expected.values()), 2),
         "by_item": by_item,
     }
 

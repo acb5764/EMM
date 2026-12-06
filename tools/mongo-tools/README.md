@@ -28,7 +28,9 @@ exposed to the site or ever committed to the repo.
   `sortOrder`).
 - `transactions` — append-only ledger: `item_id`, `change_type` (`initial` /
   `restock` / `sale` / `adjustment` / `loss` / `transfer`), `quantity_delta`,
-  `quantity_after`, `note`, `date`.
+  `quantity_after`, `note`, `date`, and for `sale` rows `expected_amount`
+  (total dollars expected: item price x quantity at sale time, or an
+  explicit override).
 - `scion_sales` — append-only ledger for scion (cutting) sales: `quantity`,
   `variety` (free text, optional), `note`, `date`. Separate from
   `transactions` because scions are cut to order from a rotating assortment,
@@ -55,7 +57,9 @@ exposed to the site or ever committed to the repo.
   `quantityOnHand` (use `sell`/`restock`/`record_transaction`) or
   `price`/`priceNote` (use `update_price`).
 - `sell` — record a sale: decrements `quantityOnHand` and logs a `sale`
-  transaction in one step. The everyday tool for a farm-stand sale.
+  transaction in one step. The everyday tool for a farm-stand sale. Notates
+  the sale with `expected_amount` (defaults to current price x quantity; pass
+  a total only to override, e.g. a discount).
 - `restock` — record a restock: increments `quantityOnHand` and logs a
   `restock` transaction (pass `initial=True` for an item's first stock-in,
   logged as `initial` instead).
